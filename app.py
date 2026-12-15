@@ -59,10 +59,10 @@ def main():
             print("\nRequest cancelled.")
             continue
 
-        print("Buildwise AI: ")
+        print("====Buildwise AI====")
         print(answer)
 
-        print("Conversation message:")
+        print("====Conversation message====")
         print(len(agent.get_history()))
 
 
