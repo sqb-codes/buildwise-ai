@@ -4,6 +4,8 @@ Live integration tests: the real agent, tools and Claude API.
 Run with: RUN_LIVE_TESTS=1 pytest -m live
 """
 
+import re
+
 import pytest
 
 import core.buildwise_agent as buildwise_agent
@@ -34,7 +36,7 @@ def test_p204_pressure_discrepancy_is_cited_and_escalated(agent_and_calls):
     answer = agent.chat("Does P-204 meet the project discharge pressure requirement?")
 
     assert ("equipment_lookup", {"equipment_tag": "P-204"}) in calls
-    assert "16" in answer and "20" in answer
+    assert re.search(r"\b16\s*bar", answer) and re.search(r"\b20\s*bar", answer)
     assert "OIC-ME-DS-204" in answer and "OIC-ENG-SP-001" in answer
     assert "review" in answer.lower()
 
