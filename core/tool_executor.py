@@ -33,7 +33,21 @@ REQUIRED_ARGUMENTS = {
 }
 
 
-def execute_tool(tool_name: str, tool_input: dict) -> dict:
+def check_tool_registry(handlers: dict, required_arguments: dict) -> None:
+    """Fail at import if the handler allowlist and the tool schemas differ."""
+
+    if handlers.keys() != required_arguments.keys():
+        raise RuntimeError(
+            "TOOL_HANDLERS and BUILDWISE_TOOLS are out of sync. "
+            f"Handlers only: {sorted(handlers.keys() - required_arguments.keys())}; "
+            f"schemas only: {sorted(required_arguments.keys() - handlers.keys())}"
+        )
+
+
+check_tool_registry(TOOL_HANDLERS, REQUIRED_ARGUMENTS)
+
+
+def execute_tool(tool_name: str, tool_input: dict | None) -> dict:
     """
     Execute one registered tool safely.
 
