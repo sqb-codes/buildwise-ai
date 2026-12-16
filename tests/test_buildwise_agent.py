@@ -79,13 +79,16 @@ def test_not_found_is_not_flagged_as_error():
     assert "is_error" not in client.requests[1]["messages"][-1]["content"][0]
 
 
-@pytest.mark.parametrize("stop_reason", ["max_tokens", "model_context_window_exceeded"])
-def test_truncated_response_does_not_save_history(stop_reason):
+@pytest.mark.parametrize("stop_reason, expected", [
+    ("max_tokens", "cut off"),
+    ("model_context_window_exceeded", "/reset"),
+])
+def test_truncated_response_does_not_save_history(stop_reason, expected):
     agent, _ = make_agent([
         make_message([("toolu_1", "equipment_lookup", {"equipment_tag": "P-2"})], stop_reason)
     ])
 
-    assert "cut off" in agent.chat("P-204?")
+    assert expected in agent.chat("P-204?")
     assert agent.get_history() == []
 
 
@@ -117,3 +120,141 @@ def test_blank_message_makes_no_api_call():
 
     assert agent.chat("   ") == "Please enter a question."
     assert client.requests == []
+
+
+TOOL_CALL = ("toolu_1", "equipment_lookup", {"equipment_tag": "P-204"})
+
+
+def committed_agent(responses, **kwargs):
+    """An agent that already has one committed text turn."""
+    agent, client = make_agent([make_message(["First"], "end_turn"), *responses], **kwargs)
+    agent.chat("One")
+    return agent, client, agent.get_history()
+
+
+@pytest.mark.parametrize("failure", [
+    make_message(["partial"], "max_tokens"),
+    RuntimeError("Could not connect to the Claude API."),
+])
+def test_failure_after_tool_round_keeps_committed_history(failure):
+    agent, _, saved = committed_agent([make_message([TOOL_CALL], "tool_use"), failure])
+
+    if isinstance(failure, Exception):
+        with pytest.raises(RuntimeError):
+            agent.chat("Two")
+    else:
+        assert "cut off" in agent.chat("Two")
+
+    assert agent.get_history() == saved
+
+
+def test_tool_use_without_tool_blocks_raises_and_keeps_history():
+    agent, _, saved = committed_agent([make_message(["thinking aloud"], "tool_use")])
+
+    with pytest.raises(RuntimeError, match="no tool call"):
+        agent.chat("Two")
+
+    assert agent.get_history() == saved
+
+
+def test_empty_answer_returns_fallback_and_is_not_committed():
+    agent, _, saved = committed_agent([make_message([], "end_turn")])
+
+    assert agent.chat("Two") == "Claude returned no text response."
+    assert agent.get_history() == saved
+
+
+def test_final_round_forces_a_text_answer():
+    agent, client = make_agent([
+        make_message([TOOL_CALL], "tool_use"),
+        make_message(["P-204 MAWP is 16 bar(g)."], "end_turn"),
+    ], max_tool_rounds=2)
+
+    assert agent.chat("P-204?") == "P-204 MAWP is 16 bar(g)."
+    assert client.requests[0]["tool_choice"] == {"type": "auto"}
+    assert client.requests[1]["tool_choice"] == {"type": "none"}
+    assert client.requests[1]["tools"]
+    assert len(agent.get_history()) == 4
+
+
+def test_requests_enable_system_prompt_caching():
+    agent, client = make_agent([make_message(["Hello"], "end_turn")])
+
+    agent.chat("Hi")
+
+    assert client.requests[0]["cache_system"] is True
+
+
+def test_second_turn_sends_first_turn_messages():
+    agent, client = make_agent([
+        make_message([TOOL_CALL], "tool_use"),
+        make_message(["Answer one"], "end_turn"),
+        make_message([("toolu_2", "technical_query_lookup", {"query_id": "TQ-0002"})], "tool_use"),
+        make_message(["Answer two"], "end_turn"),
+    ])
+
+    agent.chat("Turn one")
+    assert len(agent.get_history()) == 4
+    first_turn = agent.get_history()
+
+    agent.chat("Turn two")
+
+    second_turn_request = client.requests[2]["messages"]
+    assert second_turn_request[:4] == first_turn
+    assert second_turn_request[4] == {"role": "user", "content": "Turn two"}
+    assert len(agent.get_history()) == 8
+
+
+def test_history_is_trimmed_to_whole_turns():
+    responses = []
+    for index in range(3):
+        responses += [
+            make_message([(f"toolu_{index}", "equipment_lookup", {"equipment_tag": "P-204"})], "tool_use"),
+            make_message([f"Answer {index}"], "end_turn"),
+        ]
+    agent, _ = make_agent(responses, max_history_turns=2)
+
+    for index in range(3):
+        agent.chat(f"Question {index}")
+
+    history = agent.get_history()
+    assert len(history) == 8
+    assert history[0] == {"role": "user", "content": "Question 1"}
+    # Every tool_result still follows the assistant message holding its tool_use.
+    for position, message in enumerate(history):
+        if message["role"] == "user" and isinstance(message["content"], list):
+            tool_use_ids = {block["id"] for block in history[position - 1]["content"] if block["type"] == "tool_use"}
+            assert {block["tool_use_id"] for block in message["content"]} <= tool_use_ids
+
+
+def test_only_failed_tool_results_are_flagged():
+    agent, client = make_agent([
+        make_message([TOOL_CALL, ("toolu_2", "unknown_tool", {})], "tool_use"),
+        make_message(["Done"], "end_turn"),
+    ])
+
+    agent.chat("P-204?")
+
+    found, failed = client.requests[1]["messages"][-1]["content"]
+    assert "is_error" not in found
+    assert failed["is_error"] is True
+
+
+@pytest.mark.parametrize("stop_reason, expected", [
+    ("refusal", "declined"),
+    ("pause_turn", "paused"),
+])
+def test_refusal_and_pause_are_not_committed(stop_reason, expected):
+    agent, _, saved = committed_agent([make_message(["partial"], stop_reason)])
+
+    assert expected in agent.chat("Two")
+    assert agent.get_history() == saved
+
+
+def test_get_history_returns_a_copy():
+    agent, _ = make_agent([make_message(["Hello"], "end_turn")])
+    agent.chat("Hi")
+
+    agent.get_history().clear()
+
+    assert len(agent.get_history()) == 2

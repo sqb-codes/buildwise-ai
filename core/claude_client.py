@@ -23,8 +23,9 @@ logger = logging.getLogger(__name__)
 API_ERROR_MESSAGES = [
     (anthropic.AuthenticationError, "Authentication failed. Check ANTHROPIC_KEY."),
     (anthropic.PermissionDeniedError, "The API key is not permitted to make this request."),
+    (anthropic.NotFoundError, "Model not found; check CLAUDE_MODEL."),
     (anthropic.RateLimitError, "API rate limit reached. Please wait and try again."),
-    (anthropic.BadRequestError, "The Claude API rejected the request."),
+    (anthropic.BadRequestError, "The Claude API rejected the request. If the conversation is long, type /reset and try again."),
     (anthropic.InternalServerError, "The Claude API is temporarily unavailable. Please try again."),
     (anthropic.APITimeoutError, "The Claude API request timed out."),
     (anthropic.APIConnectionError, "Could not connect to the Claude API."),
@@ -32,14 +33,18 @@ API_ERROR_MESSAGES = [
 
 class ClaudeClient:
     """
-    Reusabel Claude API Client
+    Reusable Claude API Client
     """
 
     def __init__(self):
         """
         Initialize the Anthropic SDK client
         """
-        self.client = anthropic.Anthropic(api_key=ANTHROPIC_API_KEY)
+        self.client = anthropic.Anthropic(
+            api_key=ANTHROPIC_API_KEY,
+            timeout=60,
+            max_retries=2
+        )
         self.model = CLAUDE_DEFAULT_MODEL
         self.max_tokens = MAX_TOKENS
 
@@ -81,14 +86,25 @@ class ClaudeClient:
         tools: list[dict] | None = None,
         tool_choice: dict | None = None,
         model: str | None = None,
-        max_tokens: int | None = None
+        max_tokens: int | None = None,
+        cache_system: bool = False
     ):
         """
         Single entry point for Messages API calls.
 
+        cache_system marks the system prompt as a prompt-cache breakpoint.
+        The cached prefix is tools + system, which repeats on every round.
+
         Every API failure is raised as RuntimeError with a user-safe message,
         chained to the original SDK exception for debugging.
         """
+
+        if cache_system:
+            system = [{
+                "type": "text",
+                "text": system,
+                "cache_control": {"type": "ephemeral"}
+            }]
 
         request = {
             "model": model or self.model,
@@ -131,20 +147,6 @@ class ClaudeClient:
             messages=messages,
             system=system_prompt
         )
-
-        # for event in response:
-        #     print(event)
-
-        # with self.client.messages.stream(
-        #     model=self.model,
-        #     system=system_prompt,
-        #     max_tokens=self.max_tokens,
-        #     messages=[
-        #         {'role': 'user', 'content': user_prompt}
-        #     ]
-        # ) as stream:
-        #     for text in stream.text_stream:
-        #         print(text, end="")
 
         text_parts = [
             block.text
