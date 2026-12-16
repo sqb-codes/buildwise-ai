@@ -42,9 +42,9 @@ def main():
         # Index the documents up front so a missing or unreadable dataset
         # fails at startup instead of on the first tool call.
         store = get_document_store()
+        # load_errors holds only user-safe reasons; the store logs raw details.
         for file_name, error in store.load_errors.items():
-            logger.debug("Could not load %s: %s", file_name, error)
-            print(f"Warning: {file_name}: could not be loaded")
+            print(f"Warning: {file_name}: {error}")
 
         agent = BuildWiseAgent(
             ClaudeClient(),

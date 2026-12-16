@@ -177,6 +177,14 @@ def test_final_round_forces_a_text_answer():
     assert len(agent.get_history()) == 4
 
 
+def test_single_round_still_allows_a_tool_call():
+    agent, client = make_agent([make_message(["Hello"], "end_turn")], max_tool_rounds=1)
+
+    agent.chat("Hi")
+
+    assert client.requests[0]["tool_choice"] == {"type": "auto"}
+
+
 def test_requests_enable_system_prompt_caching():
     agent, client = make_agent([make_message(["Hello"], "end_turn")])
 

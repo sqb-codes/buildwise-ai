@@ -136,11 +136,11 @@ def test_unexpected_error_prints_generic_message(run_app, monkeypatch, caplog):
     assert "/secret/internal/detail" in caplog.text
 
 
-def test_load_errors_hide_raw_exception_text(run_app):
-    output, _ = run_app(["exit"], load_errors={"bad.pdf": "OSError: /secret/path unreadable"})
+def test_load_errors_show_safe_reason(run_app):
+    # The store only records user-safe reasons, so app.py prints them as-is.
+    output, _ = run_app(["exit"], load_errors={"bad.pdf": "Encrypted PDFs are not supported."})
 
-    assert "Warning: bad.pdf: could not be loaded" in output
-    assert "/secret" not in output
+    assert "Warning: bad.pdf: Encrypted PDFs are not supported." in output
 
 
 def test_config_error_is_reported_without_traceback(monkeypatch, capsys):

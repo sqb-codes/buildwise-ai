@@ -87,7 +87,8 @@ class BuildWiseAgent:
             # On the last allowed round Claude must answer in text, so the
             # tool results gathered so far are used instead of discarded.
             # Tools stay defined because the messages contain tool_use blocks.
-            is_final_round = round_number == self.max_tool_rounds - 1
+            # Round 0 is never forced, so max_tool_rounds=1 can still use a tool.
+            is_final_round = 0 < round_number == self.max_tool_rounds - 1
             tool_choice = {"type": "none"} if is_final_round else {"type": "auto"}
 
             # Raises RuntimeError on API failure; history is left untouched.

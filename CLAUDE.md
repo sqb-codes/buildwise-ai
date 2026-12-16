@@ -30,8 +30,8 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
   - `pypdf` (PDF text)
   - `openpyxl` (XLSX)
   - `python-dotenv` (loads `.env`)
-  - `pytest`
-- `rich` is listed but not imported anywhere.
+  - `defusedxml` (not imported; openpyxl uses it automatically to harden XML parsing)
+- **Dev libraries** (`requirements-dev.txt`, includes `requirements.txt`): `pytest`, and `httpx2` (the SDK's HTTP library, imported directly by `tests/test_claude_client.py`).
 
 ## 3. Architecture
 
@@ -46,33 +46,35 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 | Area | File(s) | Responsibility |
 |---|---|---|
-| Agent loop | `core/buildwise_agent.py` | Works on a copy of history and commits it only on a final answer. API errors, truncation (`max_tokens`, `model_context_window_exceeded`) and round exhaustion leave history unchanged. All tool results from one turn go back in a single user message. Results with `status == "error"` get `is_error: True`. |
-| LLM client | `core/claude_client.py` | `create_message()` is the single Messages API entry point. It maps each `anthropic.APIError` to a user-safe `RuntimeError`, chained to the original exception. In `API_ERROR_MESSAGES`, subclasses must come before their parents. |
+| Agent loop | `core/buildwise_agent.py` | Works on a copy of history and commits it only on a non-empty final answer. API errors, truncation (`max_tokens`, `model_context_window_exceeded`), `refusal`, `pause_turn` and round exhaustion leave history unchanged. All tool results from one turn go back in a single user message. Results with `status == "error"` get `is_error: True`. The last round (from round 2 on) sends `tool_choice: none` to force a text answer. Committed history is trimmed to `max_history_turns` whole turns, never splitting a `tool_use` from its `tool_result`. Does not import `config`; settings come in through the constructor. |
+| LLM client | `core/claude_client.py` | `create_message()` is the single Messages API entry point. It maps each `anthropic.APIError` to a user-safe `RuntimeError`, chained to the original exception. In `API_ERROR_MESSAGES`, subclasses must come before their parents. The SDK client uses `timeout=60, max_retries=2`. `cache_system=True` (used by the agent) marks the system prompt with `cache_control`, caching tools + system. |
 | Tool registry | `tools/tools_definition.py` (`BUILDWISE_TOOLS`) | JSON schemas that Claude sees. |
-| Tool executor | `core/tool_executor.py` | Holds the `TOOL_HANDLERS` allowlist. Required arguments come from the schemas. It rejects unknown tools, inputs whose keys don't exactly match `required`, and empty or non-string values. Handler exceptions are logged locally, and Claude gets a generic error. |
+| Tool executor | `core/tool_executor.py` | Holds the `TOOL_HANDLERS` allowlist. Required arguments come from the schemas. It rejects unknown tools, inputs whose keys don't exactly match `required`, and empty or non-string values. Handler exceptions are logged locally, and Claude gets a generic error. `check_tool_registry()` raises at import if `TOOL_HANDLERS` and the schemas list different tools. |
 | Tools | `tools/equipment_tools.py`, `query_tools.py`, `document_tools.py` | Validate input format, query the store, and return `<X>Result(...).model_dump()`. |
 | Schemas | `schemas/document_models.py` | `SourceReference` with its computed `citation`, `DocumentChunk`, and the result models. `status` is one of `found`, `not_found`, `invalid_input` or `error`. |
-| Prompt | `prompts/system_prompt.txt` via `prompt_loader.py` | Guardrails and citation format. Tool results are treated as untrusted data. |
+| Prompt | `prompts/system_prompt.txt` via `prompt_loader.py` | Guardrails and citation format. Tool results are treated as untrusted data. A missing prompt raises `FileNotFoundError`; an empty one raises `ValueError`. |
 
 ### Document processing (`document_engine/`)
 
 - **`loaders.py`:**
-  - PDFs become one chunk per numbered section per page.
+  - PDFs become one chunk per numbered section per page. Text at the top of a page that continues the previous page's section keeps that section number.
   - It parses `Document ID: … Revision: …`, strips the page boilerplate and the training notice, and tags every chunk in a document with its equipment tag. A document gets a tag only if it has an identification table; today that is the datasheet and the QA report (P-204).
-  - XLSX files become one chunk per row, with header→value `fields`.
+  - XLSX files become one chunk per row, with header→value `fields`. Duplicate headers get a suffix (`Status (2)`).
+  - Hostile-file limits: 500 PDF pages, 10,000 rows per sheet, 5,000 chunks per file, and 100 MB total uncompressed XLSX size (checked with `zipfile` before openpyxl). Deliberate refusals raise `DocumentRejectedError`, whose message is safe to show.
+  - `TAG_PATTERN` (`[A-Z]{1,3}-[0-9]{2,4}`) is defined here once and imported by `tools/equipment_tools.py`.
 - **`store.py`:**
   - An in-memory TF-IDF keyword index, with no embeddings. `search()` is the only method to change for a vector backend.
   - `find_by_tag()` matches whole tokens only (`P-204` ≠ `P-2045`).
   - `find_row()` finds an exact sheet row.
 - **Store lifecycle:**
   - `get_document_store()` is an `lru_cache` singleton over `config.DOCUMENTS_DIR`. `app.py` builds it at startup so dataset problems fail early.
-  - Unreadable or oversized (>20 MB) files go into `load_errors` instead of aborting.
+  - Unreadable or oversized (>20 MB) files, symlinks and files resolving outside the folder go into `load_errors` instead of aborting. `load_errors` holds only user-safe reasons (`app.py` prints them); raw exceptions are logged.
   - Only files directly in the folder are loaded, not subfolders.
 - **Citation formats:** `OIC-ME-DS-204 Rev A §2, p.1` for PDFs, and `06_Technical_Query_Register / TQ_Register row 2` for spreadsheets.
 
 ### Not wired into `app.py`
 
-- `core/engineering_workflow.py`: two-stage extract → `EngineeringFindings` → report, using `prompts/extraction_prompt.txt` and `report_prompt.txt`.
+- `core/engineering_workflow.py`: two-stage extract → `EngineeringFindings` → report, using `prompts/extraction_prompt.txt` and `report_prompt.txt`. The user task and source text are JSON-encoded inside XML-style tags; malformed output raises a user-safe `RuntimeError`.
 - `core/model_router.py`: keyword-based Haiku/Sonnet/Opus routing, imported nowhere.
 - `core/conversation_manager.py`: imported nowhere.
 - Root `claude_client.py` and `tools/calculation_tools.py` are empty.
@@ -86,7 +88,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
   Return a Pydantic result model with the standard `status` values. `not_found` messages must tell Claude not to infer values.
 - **Calling the API:** route every Messages API call through `ClaudeClient.create_message()`. Don't call `anthropic` directly.
-- **Data access:** reuse `get_document_store()`, `query_terms()` and `to_excerpt()` (in `tools/document_tools.py`). Don't re-read files from a tool.
+- **Data access:** reuse `get_document_store()`, `query_terms()`, and `to_excerpt()`, `to_record()` and `truncate()` (in `tools/document_tools.py`). Don't re-read files from a tool.
 - **Behavior and wording:** many behavior and wording rules live in `prompts/system_prompt.txt`. Check it before changing code.
 - **Dependencies:** don't add any unless they are needed.
 - **Comments:** comment only non-obvious logic, matching the existing style.
@@ -96,14 +98,15 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ```bash
 source ../bech-env/bin/activate
-pip install -r requirements.txt
+pip install -r requirements-dev.txt
 python app.py
 
-pytest                                   # offline: 53 pass, 3 live tests skipped
+pytest                                   # offline: 177 pass, 3 live tests skipped
 pytest tests/test_tools.py::test_equipment_lookup_unknown_tag_is_not_found   # single test
 RUN_LIVE_TESTS=1 pytest -m live          # 3 tests in tests/test_agent_live.py; real API calls via .env
 
 python -m tests.test_claude_tool_selection   # script, one live API call (not collected by pytest)
+python -m tests.evaluate_prompts             # script, live API calls; exits 1 if any case fails
 ```
 
 - `pytest.ini` sets `pythonpath = .` and `testpaths = tests`, so imports are top-level (`from core...`).
@@ -120,9 +123,9 @@ python -m tests.test_claude_tool_selection   # script, one live API call (not co
   - then in each handler (format regex and length limits).
 
   Keep both layers when adding tools.
-- **Prompt injection:** document content and tool results are untrusted data. Keep the system prompt's instruction to ignore embedded instructions. `engineering_workflow.py` JSON-encodes source text for the same reason.
+- **Prompt injection:** document content and tool results are untrusted data. Keep the system prompt's instruction to ignore embedded instructions. `engineering_workflow.py` JSON-encodes the user task and source text, and escapes `<`, for the same reason.
 - **Errors:** don't expose stack traces, paths or credentials to Claude or the user. Follow the existing patterns: a generic tool error in the executor and a user-safe `RuntimeError` in the client.
-- **Logging:** `execute_tool` logs up to 200 characters of tool input at INFO. Don't add logging of full user messages or API keys.
+- **Logging:** `execute_tool` logs up to 200 characters of tool input at INFO. `LOG_LEVEL` applies only to project loggers; `anthropic`, `httpx`, `httpx2` and `httpcore` stay at WARNING or higher because they can log request bodies. Don't add logging of full user messages or API keys.
 - **Auth:** there is no authentication or authorization layer.
 
 ## 7. Important Project Constraints
@@ -132,10 +135,12 @@ python -m tests.test_claude_tool_selection   # script, one live API call (not co
   - `get_document_store()` imports `config` lazily so `document_engine` works without API settings. Keep it that way.
 - **Optional environment variables:**
   - `BUILDWISE_DOCUMENTS_DIR`
-  - `LOG_LEVEL` (default `WARNING`)
-  - `MAX_TOOL_ROUNDS` (default 5)
+  - `LOG_LEVEL` (default `WARNING`; must be a standard level name)
+  - `MAX_TOOL_ROUNDS` (default 5; below 1 raises, above 10 is clamped to 10)
+  - `MAX_TOKENS` (default 2000)
+  - `MAX_HISTORY_TURNS` (default 10)
 - **Dataset coupling:** `technical_query_lookup` hard-codes the sheets `TQ_Register` and `Status_Codes` and the columns `TQ_ID`, `Status` and `Meaning`. Don't rename them or "fix" the deliberate dataset defects; tests and prompts depend on them.
-- **Duplicated tag pattern:** `[A-Z]{1,3}-\d{2,4}` appears in both `document_engine/loaders.py` and `tools/equipment_tools.py`. Change them together.
+- **Tag pattern:** `TAG_PATTERN` lives in `document_engine/loaders.py`; `tools/equipment_tools.py` imports it. Change it in one place only.
 - **Limits:**
 
   | Limit | Value |
@@ -144,17 +149,18 @@ python -m tests.test_claude_tool_selection   # script, one live API call (not co
   | Search query length | 200 characters |
   | Excerpt length | 800 characters |
   | Search results | 5 |
+  | Equipment lookup matches | 25 |
+  | Spreadsheet field value in tool output | 200 characters |
   | File size | 20 MB |
-  | Output tokens (`MAX_TOKENS`, hard-coded) | 2000 |
+  | Output tokens (`MAX_TOKENS`) | 2000 |
   | `request_tool_selection` max tokens | 1024 |
 
-- **Model and history:** the agent always uses `CLAUDE_MODEL` (the router is not wired in). Conversation history is sent in full every turn, with no trimming.
-- **Git:** the git repo root is the home directory (`~`), not this folder, so `git status` shows unrelated files.
+- **Model and history:** the agent always uses `CLAUDE_MODEL` (the router is not wired in). Committed history is trimmed to the last `MAX_HISTORY_TURNS` user turns and sent in full every turn.
+- **Git:** the git repo root is this project folder. `.gitignore` excludes `.claude/`, so local agents and settings are not committed.
 
 ### Known unresolved issues (do not fix unless asked)
 
-- `python -m tests.evaluate_prompts` fails with `TypeError`. `engineering_workflow.py` calls `generate_response()` without `conversation_history`, which has no default.
-- `prompt_loader.py` checks `if not prompt_path:`, which is always false, so a missing prompt raises a less helpful error later.
+- None currently.
 
 ## 8. Compact Instructions
 
@@ -170,8 +176,8 @@ When compacting context, preserve:
 - **Constraints:**
   - the deliberate dataset defects and the cite/flag/escalate behavior,
   - hard-coded sheet and column names,
-  - the duplicated tag regex,
+  - the single shared `TAG_PATTERN`,
   - size and token limits,
   - `.env` must never be read.
-- **Open issues:** the `evaluate_prompts` TypeError, the `prompt_loader` existence check, unused `rich`, and the git root at `~`.
+- **Open issues:** none currently.
 - **Testing:** `pytest` must pass after changes, and live tests are opt-in via `RUN_LIVE_TESTS=1 pytest -m live`.
