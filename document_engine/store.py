@@ -13,12 +13,16 @@ from collections import Counter
 from functools import lru_cache
 from pathlib import Path
 
-from document_engine.loaders import LOADERS
+from document_engine.loaders import LOADERS, SIZE_LIMIT_MESSAGE, DocumentRejectedError
 from schemas.document_models import DocumentChunk
 
 logger = logging.getLogger(__name__)
 
 MAX_FILE_SIZE_BYTES = 20 * 1024 * 1024
+
+# load_errors may be shown to users, so raw exception text is only logged.
+READ_ERROR_MESSAGE = "File could not be read."
+OUTSIDE_DIRECTORY_MESSAGE = "File is a link or lies outside the documents directory."
 
 # Keeps tags, IDs and decimals intact: "p-204", "tq-0001", "3.1", "316l".
 TOKEN_PATTERN = re.compile(r"[a-z0-9]+(?:[-.][a-z0-9]+)*")
@@ -47,7 +51,8 @@ class DocumentStore:
 
         chunk_terms = [query_terms(chunk.text) for chunk in chunks]
         self._term_counts = [Counter(terms) for terms in chunk_terms]
-        self._normalized_texts = [" ".join(terms) for terms in chunk_terms]
+        # Space-padded so phrase matching respects token boundaries.
+        self._normalized_texts = [f" {' '.join(terms)} " for terms in chunk_terms]
         document_frequency = Counter()
         for counts in self._term_counts:
             document_frequency.update(counts.keys())
@@ -76,13 +81,14 @@ class DocumentStore:
         return None
 
     def search(self, query: str, limit: int = 5) -> list[tuple[DocumentChunk, float]]:
-        terms = set(query_terms(query))
+        term_list = query_terms(query)
 
-        if not terms:
+        if not term_list:
             return []
 
+        terms = set(term_list)
         total = len(self.chunks)
-        phrase = " ".join(query_terms(query))
+        phrase = f" {' '.join(term_list)} " if len(terms) > 1 else None
         scored = []
 
         for index, chunk in enumerate(self.chunks):
@@ -93,8 +99,8 @@ class DocumentStore:
                 if counts[term]
             )
 
-            # Reward chunks containing the whole query as a phrase.
-            if score and phrase in self._normalized_texts[index]:
+            # Reward chunks containing the whole multi-term query as a phrase.
+            if score and phrase and phrase in self._normalized_texts[index]:
                 score *= 1.5
 
             if score > 0:
@@ -108,7 +114,8 @@ def build_document_store(directory: Path) -> DocumentStore:
     """
     Load every supported file at the top level of the directory.
 
-    Unreadable files are skipped and recorded in load_errors; the store only
+    Unreadable files, symlinks and files resolving outside the directory are
+    skipped and recorded in load_errors with a generic reason; the store only
     fails when the directory is missing or nothing at all could be loaded.
     """
     directory = Path(directory)
@@ -116,25 +123,42 @@ def build_document_store(directory: Path) -> DocumentStore:
     if not directory.is_dir():
         raise RuntimeError(f"Documents directory not found: {directory}")
 
+    root = directory.resolve()
     chunks = []
     load_errors = {}
 
     for path in sorted(directory.iterdir()):
         loader = LOADERS.get(path.suffix.lower())
 
-        if loader is None or not path.is_file():
-            continue
-
-        if path.stat().st_size > MAX_FILE_SIZE_BYTES:
-            load_errors[path.name] = "File exceeds the maximum supported size."
-            logger.warning("Skipping %s: file too large", path.name)
+        if loader is None:
             continue
 
         try:
+            if path.is_symlink() or not path.resolve().is_relative_to(root):
+                load_errors[path.name] = OUTSIDE_DIRECTORY_MESSAGE
+                logger.warning("Skipping %s: link or outside the documents directory", path.name)
+                continue
+
+            if not path.is_file():
+                continue
+
+            if path.stat().st_size > MAX_FILE_SIZE_BYTES:
+                load_errors[path.name] = SIZE_LIMIT_MESSAGE
+                logger.warning("Skipping %s: file too large", path.name)
+                continue
+
             file_chunks = loader(path)
-        except Exception as ex:
-            load_errors[path.name] = f"{type(ex).__name__}: {ex}"
+        except DocumentRejectedError as ex:
+            load_errors[path.name] = str(ex)
             logger.warning("Skipping %s: %s", path.name, ex)
+            continue
+        except MemoryError:
+            load_errors[path.name] = READ_ERROR_MESSAGE
+            logger.warning("Skipping %s: out of memory while loading", path.name)
+            continue
+        except Exception as ex:
+            load_errors[path.name] = READ_ERROR_MESSAGE
+            logger.warning("Skipping %s: %s: %s", path.name, type(ex).__name__, ex)
             continue
 
         chunks.extend(file_chunks)
