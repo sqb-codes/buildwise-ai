@@ -1,3 +1,5 @@
+import sys
+
 from core.claude_client import ClaudeClient
 from core.engineering_workflow import analyse_engineering_information
 
@@ -42,22 +44,19 @@ def main():
         print("=" * 60)
         try:
             findings, report = analyse_engineering_information(
-                claude, 
+                claude,
                 source_text=test["source"],
                 user_task=test["task"]
             )
 
             # Check the structured response against expectations
             checks = {
-                "status_matches": {
-                    findings.status == test["expected_status"]
-                },
-                "human_review_required":{
-                    findings.human_review_required == test["must_require_review"]
-                },
-                "discrepency_check": {
+                "status_matches":
+                    findings.status == test["expected_status"],
+                "human_review_required":
+                    findings.human_review_required == test["must_require_review"],
+                "discrepancy_check":
                     bool(findings.discrepancies) == test["must_find_discrepancy"]
-                }
             }
 
             for check_name, result in checks.items():
@@ -71,10 +70,12 @@ def main():
             print("Generated report:")
             print(report)
 
-        except Exception as ex:
-            print(f"TEST ERROR: {ex}")
+        except (RuntimeError, ValueError) as ex:
+            # The workflow and client raise user-safe messages for expected failures.
+            print(f"TEST ERROR ({test['name']}): {ex}")
 
     print(f"EVALUATION RESULT: {passed}/{len(TEST_CASES)} passed")
+    return passed == len(TEST_CASES)
 
 if __name__ == "__main__":
-    main()
+    sys.exit(0 if main() else 1)

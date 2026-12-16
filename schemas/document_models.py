@@ -44,7 +44,8 @@ class SourceReference(BaseModel):
     @property
     def citation(self) -> str:
         if self.sheet:
-            return f"{self.document_id} / {self.sheet} row {self.row}"
+            citation = f"{self.document_id} / {self.sheet}"
+            return f"{citation} row {self.row}" if self.row is not None else citation
 
         parts = [self.document_id]
         if self.revision:

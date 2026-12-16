@@ -1,7 +1,10 @@
 """
-Integration test: Claude tool selection.
+Integration check script: Claude tool selection.
 
-This test makes a real API call.
+Not a pytest test: it defines no test_ functions, so pytest collects nothing.
+Run it directly with: python -m tests.test_claude_tool_selection
+
+This script makes a real API call.
 It does NOT execute the selected Python tool.
 """
 
