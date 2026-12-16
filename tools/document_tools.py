@@ -5,21 +5,32 @@ Keyword search across all OIC documents, returning cited excerpts.
 """
 
 from document_engine import get_document_store, query_terms
-from schemas.document_models import DocumentChunk, DocumentExcerpt, DocumentSearchResult
+from schemas.document_models import (
+    DocumentChunk,
+    DocumentExcerpt,
+    DocumentSearchResult,
+    SourceRecord
+)
 
 MAX_QUERY_CHARS = 200
 MAX_RESULTS = 5
 
-# Caps tool output so large sections do not flood Claude's context.
+# Caps tool output so large sections and cells do not flood Claude's context.
 MAX_EXCERPT_CHARS = 800
+MAX_FIELD_CHARS = 200
+
+
+def truncate(text: str, limit: int) -> str:
+    return text if len(text) <= limit else text[:limit].rstrip() + " …"
 
 
 def to_excerpt(chunk: DocumentChunk, score: float | None = None) -> DocumentExcerpt:
-    text = chunk.text
-    if len(text) > MAX_EXCERPT_CHARS:
-        text = text[:MAX_EXCERPT_CHARS].rstrip() + " …"
+    return DocumentExcerpt(text=truncate(chunk.text, MAX_EXCERPT_CHARS), source=chunk.source, score=score)
 
-    return DocumentExcerpt(text=text, source=chunk.source, score=score)
+
+def to_record(chunk: DocumentChunk) -> SourceRecord:
+    fields = {key: truncate(value, MAX_FIELD_CHARS) for key, value in chunk.fields.items()}
+    return SourceRecord(fields=fields, source=chunk.source)
 
 
 def search_documents(search_query: str) -> dict:

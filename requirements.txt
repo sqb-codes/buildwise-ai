@@ -1,7 +1,7 @@
-anthropic>=2.20
-python-dotenv>=1.0
-pydantic>=2.7
-rich
-pypdf>=5,<7
+anthropic>=2.20,<3
+python-dotenv>=1.0,<2
+pydantic>=2.7,<3
+pypdf>=6.1,<7
 openpyxl>=3.1,<4
-pytest>=8
+# Not imported directly: openpyxl uses it automatically to harden XML parsing.
+defusedxml>=0.7.1,<1

@@ -1,0 +1,4 @@
+-r requirements.txt
+pytest>=8,<10
+# tests/test_claude_client.py imports it directly (installed with anthropic).
+httpx2>=2.18,<3
