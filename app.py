@@ -30,7 +30,7 @@ def configure_logging(level: str):
 
 
 def main():
-    print("===Buildwise AI===")
+    print("========Welcome to Buildwise AI=======")
 
     try:
         # config raises at import on missing or invalid settings, so it is
