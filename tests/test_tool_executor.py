@@ -8,7 +8,16 @@ import logging
 import pytest
 
 from core import tool_executor
-from core.tool_executor import REQUIRED_ARGUMENTS, TOOL_HANDLERS, check_tool_registry, execute_tool
+from conftest import FakeClaudeClient, make_message
+from core.buildwise_agent import BuildWiseAgent
+from core.tool_executor import (
+    DEFAULT_REGISTRY,
+    REQUIRED_ARGUMENTS,
+    TOOL_HANDLERS,
+    ToolRegistry,
+    check_tool_registry,
+    execute_tool,
+)
 from tools.tools_definition import BUILDWISE_TOOLS
 
 
@@ -129,3 +138,127 @@ def test_info_log_caps_tool_input_at_200_characters(monkeypatch, caplog):
     message = caplog.records[-1].getMessage()
     assert str({"search_query": long_query})[:200] in message
     assert "x" * 300 not in message
+
+
+# --- ToolRegistry ---
+
+ECHO_SCHEMA = {
+    "name": "echo",
+    "description": "Echo the text back.",
+    "input_schema": {
+        "type": "object",
+        "properties": {"text": {"type": "string"}},
+        "required": ["text"]
+    }
+}
+
+
+def echo(text):
+    return {"status": "found", "text": text}
+
+
+@pytest.fixture
+def echo_registry():
+    return ToolRegistry([ECHO_SCHEMA], {"echo": echo})
+
+
+def test_default_registry_backs_module_level_names():
+    assert DEFAULT_REGISTRY.tools == BUILDWISE_TOOLS
+    assert TOOL_HANDLERS is DEFAULT_REGISTRY.handlers
+    assert REQUIRED_ARGUMENTS is DEFAULT_REGISTRY.required_arguments
+
+
+def test_execute_tool_matches_default_registry():
+    for tool_name, tool_input in VALID_INPUTS.items():
+        assert execute_tool(tool_name, tool_input) == DEFAULT_REGISTRY.execute(tool_name, tool_input)
+
+
+def test_custom_registry_executes_its_own_tool(echo_registry):
+    assert echo_registry.tools == [ECHO_SCHEMA]
+    assert echo_registry.required_arguments == {"echo": {"text"}}
+    assert echo_registry.execute("echo", {"text": "hi"}) == {"status": "found", "text": "hi"}
+
+
+def test_custom_registry_rejects_tools_it_does_not_hold(echo_registry):
+    result = echo_registry.execute("equipment_lookup", {"equipment_tag": "P-204"})
+
+    assert result == {"status": "error", "message": "Tool 'equipment_lookup' is not registered."}
+    assert execute_tool("echo", {"text": "hi"})["status"] == "error"
+
+
+@pytest.mark.parametrize("tool_input, message", [
+    ({}, "Invalid arguments for echo. Expected: ['text']"),
+    ({"text": "hi", "extra": "x"}, "Invalid arguments for echo. Expected: ['text']"),
+    ({"txt": "hi"}, "Invalid arguments for echo. Expected: ['text']"),
+    ({"text": "  "}, "Tool argument must be a non-empty string."),
+    ({"text": 1}, "Tool argument must be a non-empty string."),
+    (None, "Tool input must be a JSON object."),
+])
+def test_custom_registry_validates_arguments(echo_registry, tool_input, message):
+    assert echo_registry.execute("echo", tool_input) == {"status": "error", "message": message}
+
+
+def test_custom_registry_handler_errors_are_generic(caplog):
+    def broken(text):
+        raise OSError("/secret/path")
+
+    registry = ToolRegistry([ECHO_SCHEMA], {"echo": broken})
+
+    assert registry.execute("echo", {"text": "hi"}) == {
+        "status": "error",
+        "message": "The requested tool could not be executed."
+    }
+    assert "/secret/path" in caplog.text
+
+
+def test_custom_registry_rejects_non_dict_result():
+    registry = ToolRegistry([ECHO_SCHEMA], {"echo": lambda text: "text"})
+
+    assert registry.execute("echo", {"text": "hi"}) == {
+        "status": "error",
+        "message": "Tool returned an unexpected result."
+    }
+
+
+def test_registry_rejects_handler_schema_drift():
+    with pytest.raises(RuntimeError, match="out of sync.*echo"):
+        ToolRegistry([ECHO_SCHEMA], {})
+
+    with pytest.raises(RuntimeError, match="out of sync.*extra"):
+        ToolRegistry([ECHO_SCHEMA], {"echo": echo, "extra": echo})
+
+
+def test_registry_rejects_duplicate_tool_names():
+    with pytest.raises(RuntimeError, match="Duplicate.*echo"):
+        ToolRegistry([ECHO_SCHEMA, ECHO_SCHEMA], {"echo": echo})
+
+
+def test_registry_copies_its_inputs():
+    handlers = {"echo": echo}
+    tools = [ECHO_SCHEMA]
+    registry = ToolRegistry(tools, handlers)
+
+    handlers["other"] = echo
+    tools.append({"name": "other"})
+
+    assert set(registry.handlers) == {"echo"}
+    assert len(registry.tools) == 1
+
+
+def test_agent_runs_with_a_custom_registry(echo_registry):
+    client = FakeClaudeClient([
+        make_message([("toolu_1", "echo", {"text": "hi"})], "tool_use"),
+        make_message(["Done"], "end_turn"),
+    ])
+    agent = BuildWiseAgent(
+        client,
+        system_prompt="test prompt",
+        tools=echo_registry.tools,
+        tool_executor=echo_registry.execute
+    )
+
+    result = agent.run("Echo hi")
+
+    assert client.requests[0]["tools"] == [ECHO_SCHEMA]
+    assert result.tool_calls[0]["result"] == {"status": "found", "text": "hi"}
+    assert result.answer == "Done"

@@ -28,24 +28,61 @@ OUTSIDE_DIRECTORY_MESSAGE = "File is a link or lies outside the documents direct
 TOKEN_PATTERN = re.compile(r"[a-z0-9]+(?:[-.][a-z0-9]+)*")
 
 STOP_WORDS = {
-    "a", "about", "an", "and", "any", "are", "as", "at", "be", "by", "can",
-    "do", "does", "for", "from", "has", "have", "how", "in", "is", "it",
-    "me", "of", "on", "or", "please", "show", "tell", "that", "the", "this",
-    "to", "was", "what", "when", "where", "which", "who", "with"
+    "a",
+    "about",
+    "an",
+    "and",
+    "any",
+    "are",
+    "as",
+    "at",
+    "be",
+    "by",
+    "can",
+    "do",
+    "does",
+    "for",
+    "from",
+    "has",
+    "have",
+    "how",
+    "in",
+    "is",
+    "it",
+    "me",
+    "of",
+    "on",
+    "or",
+    "please",
+    "show",
+    "tell",
+    "that",
+    "the",
+    "this",
+    "to",
+    "was",
+    "what",
+    "when",
+    "where",
+    "which",
+    "who",
+    "with",
 }
 
 
 def query_terms(text: str) -> list[str]:
     """Lowercase search terms with stop words removed."""
     return [
-        token for token in TOKEN_PATTERN.findall(text.lower())
+        token
+        for token in TOKEN_PATTERN.findall(text.lower())
         if token not in STOP_WORDS
     ]
 
 
 class DocumentStore:
-
-    def __init__(self, chunks: list[DocumentChunk], load_errors: dict[str, str] | None = None):
+    def __init__(
+        self, chunks: list[DocumentChunk], load_errors: dict[str, str] | None = None
+    ):
         self.chunks = chunks
         self.load_errors = load_errors or {}
 
@@ -66,7 +103,8 @@ class DocumentStore:
         pattern = re.compile(rf"(?<![\w-]){re.escape(tag)}(?![\w-])", re.IGNORECASE)
         wanted = tag.upper()
         return [
-            chunk for chunk in self.chunks
+            chunk
+            for chunk in self.chunks
             if wanted in chunk.tags or pattern.search(chunk.text)
         ]
 
@@ -75,7 +113,10 @@ class DocumentStore:
         wanted = value.strip().lower()
 
         for chunk in self.chunks:
-            if chunk.source.sheet == sheet and chunk.fields.get(column, "").lower() == wanted:
+            if (
+                chunk.source.sheet == sheet
+                and chunk.fields.get(column, "").lower() == wanted
+            ):
                 return chunk
 
         return None
@@ -94,7 +135,8 @@ class DocumentStore:
         for index, chunk in enumerate(self.chunks):
             counts = self._term_counts[index]
             score = sum(
-                (1 + math.log(counts[term])) * math.log(1 + total / self._document_frequency[term])
+                (1 + math.log(counts[term]))
+                * math.log(1 + total / self._document_frequency[term])
                 for term in terms
                 if counts[term]
             )
@@ -136,7 +178,9 @@ def build_document_store(directory: Path) -> DocumentStore:
         try:
             if path.is_symlink() or not path.resolve().is_relative_to(root):
                 load_errors[path.name] = OUTSIDE_DIRECTORY_MESSAGE
-                logger.warning("Skipping %s: link or outside the documents directory", path.name)
+                logger.warning(
+                    "Skipping %s: link or outside the documents directory", path.name
+                )
                 continue
 
             if not path.is_file():
@@ -167,14 +211,17 @@ def build_document_store(directory: Path) -> DocumentStore:
     if not chunks:
         raise RuntimeError(f"No readable documents found in: {directory}")
 
-    logger.info("Document store ready: %d chunks, %d load errors", len(chunks), len(load_errors))
+    logger.info(
+        "Document store ready: %d chunks, %d load errors", len(chunks), len(load_errors)
+    )
     return DocumentStore(chunks, load_errors)
 
 
 @lru_cache(maxsize=1)
 def get_document_store() -> DocumentStore:
-    """Shared store built from config.DOCUMENTS_DIR on first use."""
-    # Imported here so the engine itself does not require the API settings.
-    from config import DOCUMENTS_DIR
+    """Shared store built from the configured documents directory on first use."""
+    # document_settings needs no API settings, unlike config, so the engine and
+    # the MCP server work without Claude credentials.
+    from document_settings import get_documents_dir
 
-    return build_document_store(DOCUMENTS_DIR)
+    return build_document_store(get_documents_dir())

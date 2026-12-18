@@ -1,6 +1,36 @@
+# Secrets
 .env
 .env.*
+!.env.example
+
+# Python
 __pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+
+# Virtual environments
+.venv/
+venv/
+env/
+
+# Tool caches
 .pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+.coverage.*
+htmlcov/
+
+# Logs
+*.log
+
+# Editors / OS
+.vscode/
+.idea/
+.DS_Store
+
+# Claude Code (local-only config, worktrees, personal notes)
 .claude
 CLAUDE.local.md

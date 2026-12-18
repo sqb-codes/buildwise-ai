@@ -1,6 +1,7 @@
 import logging
 
-from core.buildwise_agent import BuildWiseAgent
+from core.buildwise_agent import BuildWiseAgent, RunBudget
+from core.supervisor import SupervisorAgent
 from document_engine import get_document_store
 from prompt_loader import load_system_prompt
 
@@ -34,7 +35,15 @@ def main():
     try:
         # config raises at import on missing or invalid settings, so it is
         # imported here to report them without a traceback.
-        from config import LOG_LEVEL, MAX_HISTORY_TURNS, MAX_TOOL_ROUNDS
+        from config import (
+            BUILDWISE_MODE,
+            LOG_LEVEL,
+            MAX_API_CALLS_PER_REQUEST,
+            MAX_HISTORY_TURNS,
+            MAX_RUN_SECONDS,
+            MAX_RUN_TOKENS,
+            MAX_TOOL_ROUNDS
+        )
         from core.claude_client import ClaudeClient
 
         configure_logging(LOG_LEVEL)
@@ -46,12 +55,24 @@ def main():
         for file_name, error in store.load_errors.items():
             print(f"Warning: {file_name}: {error}")
 
-        agent = BuildWiseAgent(
-            ClaudeClient(),
-            system_prompt=load_system_prompt(),
-            max_tool_rounds=MAX_TOOL_ROUNDS,
-            max_history_turns=MAX_HISTORY_TURNS
-        )
+        if BUILDWISE_MODE == "supervisor":
+            agent = SupervisorAgent(
+                ClaudeClient(),
+                max_tool_rounds=MAX_TOOL_ROUNDS,
+                max_history_turns=MAX_HISTORY_TURNS,
+                max_api_calls=MAX_API_CALLS_PER_REQUEST
+            )
+        else:
+            agent = BuildWiseAgent(
+                ClaudeClient(),
+                system_prompt=load_system_prompt(),
+                max_history_turns=MAX_HISTORY_TURNS,
+                budget=RunBudget(
+                    max_rounds=MAX_TOOL_ROUNDS,
+                    max_seconds=MAX_RUN_SECONDS,
+                    max_total_tokens=MAX_RUN_TOKENS
+                )
+            )
 
     except (RuntimeError, ValueError, OSError) as err:
         print(f"Application error: {err}")

@@ -1,0 +1,8 @@
+{
+    "name": "buildwise-engineering",
+    "description": "Engineering development, code quality and security workflows for Buildwise AI",
+    "version": "1.0.0",
+    "author": {
+        "name": "Ravikant Tyagi"
+    }
+}

@@ -1,0 +1,18 @@
+{
+    "name": "buildwise-marketplace",
+    "owner": {
+        "name": "Ravikant Tyagi"
+    },
+    "metadata": {
+        "description": "Engineering productivity plugin for Buildwise AI",
+        "version": "1.0.0"
+    },
+    "plugins": [
+        {
+            "name": "buildwise-engineering",
+            "source": "./buildwise-engineering-ai",
+            "description": "Engineering review, testing and security workflows",
+            "version": "1.0.0"
+        }
+    ]
+}

@@ -51,5 +51,21 @@ if not isinstance(logging.getLevelName(LOG_LEVEL), int):
 MAX_TOOL_ROUNDS_LIMIT = 10
 MAX_TOOL_ROUNDS = min(get_int_env("MAX_TOOL_ROUNDS", 5), MAX_TOOL_ROUNDS_LIMIT)
 
+# Wall-clock seconds and total tokens (input, cached input and output)
+# allowed for one question in single mode.
+MAX_RUN_SECONDS = get_int_env("MAX_RUN_SECONDS", 120)
+MAX_RUN_TOKENS = get_int_env("MAX_RUN_TOKENS", 50000)
+
 # Number of user turns kept in conversation history.
 MAX_HISTORY_TURNS = get_int_env("MAX_HISTORY_TURNS", 10)
+
+# "single" runs one agent with the document tools; "supervisor" delegates
+# to the specialist agents.
+BUILDWISE_MODES = ("single", "supervisor")
+BUILDWISE_MODE = os.getenv("BUILDWISE_MODE", "single").strip().lower()
+if BUILDWISE_MODE not in BUILDWISE_MODES:
+    raise ValueError(f"BUILDWISE_MODE must be one of {', '.join(BUILDWISE_MODES)}, got {BUILDWISE_MODE!r}")
+
+# Messages API calls allowed per question in supervisor mode, counting the
+# supervisor and every specialist call.
+MAX_API_CALLS_PER_REQUEST = get_int_env("MAX_API_CALLS_PER_REQUEST", 15)

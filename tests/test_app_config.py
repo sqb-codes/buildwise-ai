@@ -173,3 +173,82 @@ def test_configure_logging_keeps_third_party_loggers_at_warning():
         # setLevel() also clears the logging module's level cache.
         for name, level in saved.items():
             logging.getLogger(name).setLevel(level)
+
+
+def test_mode_and_budget_defaults(reload_config, monkeypatch):
+    monkeypatch.delenv("BUILDWISE_MODE", raising=False)
+    monkeypatch.delenv("MAX_API_CALLS_PER_REQUEST", raising=False)
+    monkeypatch.delenv("MAX_RUN_SECONDS", raising=False)
+    monkeypatch.delenv("MAX_RUN_TOKENS", raising=False)
+
+    module = reload_config()
+
+    assert module.BUILDWISE_MODE == "single"
+    assert module.MAX_API_CALLS_PER_REQUEST == 15
+    assert module.MAX_RUN_SECONDS == 120
+    assert module.MAX_RUN_TOKENS == 50000
+
+
+@pytest.mark.parametrize("value, expected", [("supervisor", "supervisor"), (" Supervisor ", "supervisor"), ("single", "single")])
+def test_mode_is_configurable(reload_config, monkeypatch, value, expected):
+    monkeypatch.setenv("BUILDWISE_MODE", value)
+
+    assert reload_config().BUILDWISE_MODE == expected
+
+
+@pytest.mark.parametrize("name, value", [
+    ("BUILDWISE_MODE", "swarm"),
+    ("MAX_API_CALLS_PER_REQUEST", "0"),
+    ("MAX_RUN_SECONDS", "0"),
+    ("MAX_RUN_SECONDS", "1.5"),
+    ("MAX_RUN_TOKENS", "-1"),
+    ("MAX_RUN_TOKENS", "abc"),
+])
+def test_invalid_mode_or_budget_raises(reload_config, monkeypatch, name, value):
+    monkeypatch.setenv(name, value)
+
+    with pytest.raises(ValueError, match=name):
+        reload_config()
+
+
+def test_supervisor_mode_runs_the_supervisor(run_app, monkeypatch):
+    monkeypatch.setattr(config, "BUILDWISE_MODE", "supervisor")
+
+    output, client = run_app(["What is P-204?", "exit"], [make_message(["Supervised answer."], "end_turn")])
+
+    assert "Supervised answer." in output
+    assert [tool["name"] for tool in client.requests[0]["tools"]] == [
+        "ask_equipment_specialist", "ask_tq_specialist", "ask_document_specialist"
+    ]
+
+
+def test_single_mode_keeps_the_document_tools(run_app, monkeypatch):
+    monkeypatch.setattr(config, "BUILDWISE_MODE", "single")
+
+    _, client = run_app(["What is P-204?", "exit"], [make_message(["Answer."], "end_turn")])
+
+    assert client.requests[0]["system"] == "test prompt"
+    assert [tool["name"] for tool in client.requests[0]["tools"]] == [
+        "equipment_lookup", "technical_query_lookup", "document_search"
+    ]
+
+
+def test_run_budgets_are_configurable(reload_config, monkeypatch):
+    monkeypatch.setenv("MAX_RUN_SECONDS", "30")
+    monkeypatch.setenv("MAX_RUN_TOKENS", "8000")
+
+    module = reload_config()
+
+    assert (module.MAX_RUN_SECONDS, module.MAX_RUN_TOKENS) == (30, 8000)
+
+
+def test_single_mode_applies_the_token_budget(run_app, monkeypatch):
+    monkeypatch.setattr(config, "BUILDWISE_MODE", "single")
+    monkeypatch.setattr(config, "MAX_RUN_TOKENS", 20)
+    tool_call = make_message([("toolu_1", "equipment_lookup", {"equipment_tag": "P-204"})], "tool_use")
+
+    output, client = run_app(["What is P-204?", "exit"], [tool_call])
+
+    # 15 tokens used of 20 leaves too little for a second call.
+    assert "budget for this question was used up" in output
+    assert len(client.requests) == 1
