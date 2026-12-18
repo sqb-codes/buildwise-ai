@@ -97,7 +97,7 @@ def main():
             answer = agent.chat(user_task)
         except RuntimeError as err:
             # The agent leaves history unchanged on failure, so the user can retry.
-            print(f"Request failed: {err}")
+            print(f"Request failed with wrror: {err}")
             continue
         except KeyboardInterrupt:
             print("\nRequest cancelled.")
@@ -108,7 +108,7 @@ def main():
             print("Request failed: an unexpected error occurred. Please try again.")
             continue
 
-        print("====Buildwise AI====")
+        print("====Executed Buildwise AI====")
         print(answer)
 
 
