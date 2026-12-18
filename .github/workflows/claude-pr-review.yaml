@@ -1,0 +1,57 @@
+name: Buildwise-AI - Claude PR review
+
+on:
+    pull_request:
+        types: [opened, synchronize, reopened]
+
+permissions:
+    contents: read
+    pull-requests: write
+    issues: write
+    id-token: write
+
+jobs:
+  claude-review:
+    name: Claude Engineering Review
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+        with:
+          fetch-depth: 1
+
+      - name: Run Claude Code Review
+        uses: anthropics/claude-code-action@v1
+        with:
+          anthropic_api_key: ${{ secrets.ANTHROPIC_API_KEY }}
+
+          prompt: |
+            Review the changes in this pull request for BuildWise AI.
+
+            First, read:
+            plugins/buildwise-engineering/skills/engineering-review/SKILL.md
+
+            Follow the engineering review guidelines defined there.
+
+            Focus on:
+            1. Python correctness and maintainability
+            2. API and business logic errors
+            3. Security vulnerabilities
+            4. Input validation and exception handling
+            5. AI agent and tool execution risks
+            6. Test coverage and regression risks
+
+            Report only actionable findings.
+            For every finding include:
+            - Severity: Critical, High, Medium or Low
+            - File and relevant line
+            - Problem
+            - Why it matters
+            - Recommended fix
+
+            Do not modify files, push commits or merge the PR.
+
+          claude_args: |
+            --max-turns 5
+            --allowedTools "Read,Grep,Glob"
